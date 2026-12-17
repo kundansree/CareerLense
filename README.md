@@ -18,7 +18,23 @@ Unlike conventional resume scoring tools, CareerLens focuses on actionable impro
 ## Live Demo
 
 - **CareerLens V1:** https://careerlense.streamlit.app/
-- **CareerLens V2:** Public deployment in preparation.
+- **CareerLens V2:** 
+## 🚀 Live Demo — CareerLens V2
+
+**CareerLens V2 is live and ready to explore!**
+
+[**Launch CareerLens V2 →**](https://careerlense-v2.vercel.app)
+
+An interactive, full-stack career growth platform that analyzes resume alignment with job requirements, identifies skill gaps, provides personalized learning recommendations, and generates downloadable PDF growth roadmaps.
+
+- **Frontend:** React, Vite, Three.js — deployed on Vercel
+- **Backend:** Python, FastAPI — deployed on Render
+- **Analysis:** TF-IDF, cosine similarity and weighted requirement scoring
+- **Status:** Live and functional
+
+No installation or registration required.
+
+*The backend uses free-tier hosting, so the first analysis may take longer after inactivity.*
 
 ## What's New in V2?
 
