@@ -7,14 +7,18 @@ import streamlit as st
 
 from src.resume_parser import extract_text_from_pdf
 from src.skill_extractor import extract_skills
-from src.analyser import analyze_skills, calculate_text_similarity
+from src.analyser import calculate_text_similarity
+from src.requirement_analyzer import extract_requirements, evaluate_requirements
+from src.scoring import generate_score_summary
+from src.recommendations import generate_recommendations
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
 
 
 st.set_page_config(
@@ -46,6 +50,8 @@ def build_pdf_report(
     strength_action,
     concern_detail,
     concern_action,
+    results,
+    recommendations,
 ):
     """Build a polished A4 CareerLens PDF report."""
 
@@ -157,18 +163,18 @@ def build_pdf_report(
     score_table = Table(
         [
             [
-                Paragraph("OVERALL RESUME MATCH", label),
-                Paragraph("SKILLS MATCHED", label),
+                Paragraph("WEIGHTED MATCH", label),
+                Paragraph("REQUIREMENTS MET", label),
                 Paragraph("NLP SIMILARITY", label)
             ],
             [
-                Paragraph(f"{match_score:.0f}%", value),
-                Paragraph(f"{len(matched_skills)} / {len(job_skills)}", value),
+                Paragraph("N/A" if match_score is None else f"{match_score:.0f}%", value),
+                Paragraph(f"{sum(r['satisfied'] for r in results if r['priority'] != 'optional')} / {sum(r['priority'] != 'optional' for r in results)}", value),
                 Paragraph(f"{similarity_percentage:.0f}%", value)
             ],
             [
                 Paragraph("Overall fit", small),
-                Paragraph("Recognized job skills", small),
+                Paragraph("Non-optional groups", small),
                 Paragraph("Text-level similarity", small)
             ]
         ],
@@ -191,7 +197,7 @@ def build_pdf_report(
     snapshot = Table(
         [
             [
-                Paragraph("APPLICATION READINESS", label),
+                Paragraph("ESTIMATED ALIGNMENT", label),
                 Paragraph("RESUME STRENGTH", label),
                 Paragraph("MAIN CONCERN", label)
             ],
@@ -218,7 +224,7 @@ def build_pdf_report(
     meaning = Table(
         [
             [
-                Paragraph("<b>Application readiness</b>", body),
+                Paragraph("<b>Estimated alignment</b>", body),
                 Paragraph(readiness_detail, body)
             ],
             [
@@ -277,7 +283,7 @@ def build_pdf_report(
         story.append(Paragraph(f"<b>{number}.</b> {action}", body))
         story.append(Spacer(1, 2 * mm))
 
-    story.append(Paragraph("Analysis coverage", section))
+    
 
     coverage = Table(
         [
@@ -301,7 +307,16 @@ def build_pdf_report(
         ("TOPPADDING", (0, 0), (-1, -1), 8),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
     ]))
-    story += [coverage, Spacer(1, 6 * mm)]
+    story += [KeepTogether([Paragraph("Analysis coverage", section), coverage]), Spacer(1, 6 * mm)]
+    story.append(Paragraph("Requirement breakdown", section))
+    for r in results:
+        name = " or ".join(r["skills"])
+        status = "Matched" if r["satisfied"] else ("Optional - unmatched" if r["priority"] == "optional" else "Not detected")
+        story.append(Paragraph(escape(f"{r['priority'].title()}: {name} - {status}"), body))
+    story.append(Paragraph("Priority-based recommendations", section))
+    for category, messages in recommendations.items():
+        for message in messages:
+            story.append(Paragraph(escape(f"{category.replace('_', ' ').title()}: {message}"), body))
 
     takeaway = Table(
         [[Paragraph(
@@ -322,6 +337,7 @@ def build_pdf_report(
         ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
     ]))
     story.append(takeaway)
+    story.append(Paragraph("Scores are rule-based estimates, not ATS scores or hiring predictions. Optional requirements do not reduce weighted coverage.", small))
 
     doc.build(
         story,
@@ -332,389 +348,73 @@ def build_pdf_report(
     return buffer.getvalue()
 
 
-# ==================================================
-# CSS
-# ==================================================
+# Dashboard UI
+from html import escape as html_escape
+import hashlib
 
-st.markdown(
-    textwrap.dedent("""
-    <style>
-    .stApp {
-        background:
-            radial-gradient(circle at 10% 5%, rgba(224,231,255,.65), transparent 28%),
-            radial-gradient(circle at 90% 15%, rgba(219,234,254,.55), transparent 25%),
-            #f8fafc;
-    }
+st.markdown('''<style>
+.stApp {background:#f5f7fb;color:#17243b;}
+.block-container {max-width:1200px;padding-top:2.2rem;padding-bottom:3rem;}
+[data-testid="stSidebar"] {background:#ffffff;border-right:1px solid #e1e7f0;}
+[data-testid="stHeader"] {background:#f5f7fb;}
+.brand {font-size:25px;font-weight:800;letter-spacing:-1px;color:#17243b;}
+.brand b {color:#4f46e5;}
+.eyebrow {font-size:11px;letter-spacing:1.6px;font-weight:750;color:#4f46e5;text-transform:uppercase;}
+.headline {font-size:clamp(26px,4vw,38px);font-weight:800;letter-spacing:-1.4px;color:#17243b;line-height:1.2;margin:8px 0;}
+.muted {color:#59677d;font-size:14px;line-height:1.55;}
+.panel {background:#fff;border:1px solid #e1e7f0;border-radius:16px;padding:20px;margin-bottom:10px;}
+.metric {background:#fff;border:1px solid #e1e7f0;border-radius:14px;padding:16px;min-height:110px;}
+.metric-label {font-size:12px;color:#59677d;font-weight:650;}
+.metric-number {font-size:29px;font-weight:800;letter-spacing:-.8px;color:#17243b;margin:5px 0;}
+.score-wrap {display:flex;align-items:center;gap:20px;flex-wrap:wrap;}
+.ring {width:116px;height:116px;border-radius:50%;display:grid;place-items:center;flex-shrink:0;}
+.ring-inner {width:94px;height:94px;background:white;border-radius:50%;display:grid;place-items:center;font-size:30px;font-weight:800;color:#17243b;}
+.chips {display:flex;flex-wrap:wrap;gap:7px;margin-top:12px;}
+.chip {font-size:12px;font-weight:600;padding:6px 10px;border-radius:7px;line-height:1.4;}
+.good {background:#e8f5ee;color:#17633c;}.gap {background:#fff1e5;color:#93400c;}.neutral {background:#eef1f8;color:#46536b;}
+.action {border:1px solid #e1e7f0;border-left:3px solid #4f46e5;background:#fff;border-radius:9px;padding:12px 15px;margin:8px 0;color:#25334b;font-size:14px;}
+[data-testid="stMetric"] {background:white;border:1px solid #e1e7f0;padding:14px;border-radius:12px;}
+.stTabs [data-baseweb="tab-list"] {gap:12px;}.stTabs [data-baseweb="tab"] {font-weight:650;}
+</style>''',unsafe_allow_html=True)
 
-    .block-container {
-        max-width: 1180px;
-        padding-top: 2rem;
-        padding-bottom: 4rem;
-    }
+def chips(title, items, kind, empty):
+    tags = ''.join(f'<span class="chip {kind}">{html_escape(str(x))}</span>' for x in items)
+    st.markdown(f'<div class="panel"><strong>{title}</strong><div class="chips">{tags or html_escape(empty)}</div></div>',unsafe_allow_html=True)
 
-    .hero {
-        background: linear-gradient(135deg,#eef2ff,#f8fafc 55%,#eff6ff);
-        border: 1px solid #e0e7ff;
-        border-radius: 24px;
-        padding: 48px;
-        margin-bottom: 36px;
-        box-shadow: 0 12px 35px rgba(15,23,42,.06);
-    }
-
-    .hero-badge {
-        display: inline-block;
-        background: white;
-        border: 1px solid #e0e7ff;
-        color: #4f46e5;
-        padding: 7px 13px;
-        border-radius: 999px;
-        font-size: 12px;
-        font-weight: 700;
-        margin-bottom: 17px;
-    }
-
-    .hero-title {
-        font-size: 42px;
-        font-weight: 800;
-        color: #111827;
-        line-height: 1.15;
-        max-width: 780px;
-    }
-
-    .hero-subtitle {
-        font-size: 17px;
-        color: #64748b;
-        margin-top: 15px;
-        max-width: 780px;
-        line-height: 1.65;
-    }
-
-    .hero-note {
-        margin-top: 20px;
-        color: #475569;
-        font-size: 13px;
-    }
-
-    .section-title {
-        font-size: 26px;
-        font-weight: 800;
-        color: #111827;
-        margin-top: 32px;
-        margin-bottom: 4px;
-    }
-
-    .section-subtitle {
-        color: #64748b;
-        font-size: 15px;
-        margin-bottom: 20px;
-        line-height: 1.55;
-    }
-
-    .input-card,.score-card,.metric-card,.skill-card,.snapshot-card {
-        background: white;
-        border: 1px solid #e5e7eb;
-        border-radius: 18px;
-        box-shadow: 0 7px 22px rgba(15,23,42,.035);
-    }
-
-    .input-card {
-        padding: 22px;
-        min-height: 110px;
-    }
-
-    .input-title {
-        font-size: 16px;
-        font-weight: 750;
-        color: #111827;
-        margin-bottom: 5px;
-    }
-
-    .input-description {
-        color: #64748b;
-        font-size: 13px;
-    }
-
-    .score-card {
-        padding: 25px;
-        text-align: center;
-        min-height: 174px;
-    }
-
-    .score-label,.metric-label,.snapshot-title {
-        color: #64748b;
-        font-size: 12px;
-        font-weight: 750;
-        text-transform: uppercase;
-        letter-spacing: .5px;
-    }
-
-    .score-value {
-        font-size: 53px;
-        font-weight: 850;
-        color: #111827;
-        margin: 5px 0;
-    }
-
-    .score-message {
-        color: #64748b;
-        font-size: 13px;
-        line-height: 1.5;
-    }
-
-    .metric-card {
-        padding: 25px 18px;
-        text-align: center;
-        min-height: 174px;
-    }
-
-    .metric-value {
-        font-size: 29px;
-        font-weight: 800;
-        color: #111827;
-        margin-top: 16px;
-    }
-
-    .skill-card {
-        padding: 24px;
-        min-height: 150px;
-    }
-
-    .skill-card-title {
-        font-size: 17px;
-        font-weight: 750;
-        margin-bottom: 16px;
-        color: #111827;
-    }
-
-    .skill-pills {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-    }
-
-    .skill-pill {
-        display: inline-flex;
-        background: #f8fafc;
-        color: #334155;
-        border: 1px solid #e2e8f0;
-        border-radius: 999px;
-        padding: 7px 12px;
-        font-size: 13px;
-    }
-
-    .snapshot-card {
-        padding: 23px;
-        min-height: 165px;
-    }
-
-    .snapshot-title {
-        margin-bottom: 12px;
-    }
-
-    .snapshot-value {
-        font-size: 24px;
-        font-weight: 800;
-        color: #111827;
-        margin-bottom: 10px;
-    }
-
-    .snapshot-description {
-        font-size: 13px;
-        color: #64748b;
-        line-height: 1.55;
-    }
-
-    .snapshot-detail {
-        background: linear-gradient(135deg,#fff,#eef2ff);
-        border: 1px solid #e0e7ff;
-        border-radius: 18px;
-        padding: 28px;
-        margin-top: 12px;
-    }
-
-    .snapshot-detail-title {
-        font-size: 19px;
-        font-weight: 800;
-        color: #111827;
-        margin-bottom: 12px;
-    }
-
-    .snapshot-detail-text {
-        color: #475569;
-        font-size: 14px;
-        line-height: 1.7;
-    }
-
-    .snapshot-detail-action {
-        background: white;
-        border: 1px solid #e0e7ff;
-        border-radius: 12px;
-        padding: 14px 16px;
-        margin-top: 17px;
-        color: #3730a3;
-        font-size: 14px;
-        line-height: 1.6;
-    }
-
-    button[data-baseweb="tab"] {
-        font-weight: 650;
-        color: #64748b;
-    }
-
-    button[data-baseweb="tab"][aria-selected="true"] {
-        color: #3730a3;
-    }
-
-    div.stButton > button {
-        background: #374151;
-        color: white;
-        border: none;
-        border-radius: 10px;
-        min-height: 2.8rem;
-        font-weight: 650;
-    }
-
-    div.stButton > button:hover {
-        background: #1f2937;
-        color: white;
-    }
-
-    .footer {
-        text-align: center;
-        color: #94a3b8;
-        margin-top: 55px;
-        padding-top: 25px;
-        border-top: 1px solid #e5e7eb;
-        font-size: 13px;
-    }
-    </style>
-    """),
-    unsafe_allow_html=True
-)
-
-
-# ==================================================
-# SIDEBAR
-# ==================================================
+def metric(label, value, note):
+    st.markdown(f'<div class="metric"><div class="metric-label">{label}</div><div class="metric-number">{value}</div><div class="muted">{note}</div></div>',unsafe_allow_html=True)
 
 with st.sidebar:
-    st.markdown("## 🎯 CareerLens")
-    st.caption("Your resume. Your target role. One clearer next step.")
+    st.markdown('<div class="brand">Career<b>Lens</b></div>',unsafe_allow_html=True)
+    st.caption('Resume intelligence workspace')
     st.divider()
-
-    st.markdown("### How it works")
-    st.markdown("""
-    **01** — Upload your resume
-
-    **02** — Add a job description
-
-    **03** — Analyze your match
-
-    **04** — Improve your gaps
-    """)
-
+    st.markdown('**Workspace**')
+    st.caption('01  ·  Resume & job description')
+    st.caption('02  ·  Match analysis')
+    st.caption('03  ·  Improvement plan')
+    st.caption('04  ·  Export report')
     st.divider()
+    st.markdown('**Scoring methodology**')
+    st.caption('Required ×3 · Preferred ×2 · Responsibilities ×1 · Optional ×0')
+    st.caption('Rule-based estimates, not an ATS or hiring prediction.')
+    st.caption('CareerLens / v2.0 development')
 
-    st.markdown("### CareerLens gives you")
-    st.markdown("""
-    ✓ Resume match score
+st.markdown('<div class="eyebrow">Career workspace / Resume analysis</div><div class="headline">Make your next application count.</div><div class="muted">Compare your resume with a target role and discover what to improve next.</div>',unsafe_allow_html=True)
+st.write('')
+with st.container(border=True):
+    st.subheader('Your application')
+    left,right=st.columns([1,1.4])
+    with left:
+        uploaded_resume=st.file_uploader('01 · Resume (PDF)',type=['pdf'])
+        st.caption('Use a text-based PDF for reliable extraction.')
+    with right:
+        job_description=st.text_area('02 · Job description',height=150,placeholder='Paste the complete job description…')
+    analyze_button=st.button('Analyze application',type='primary',use_container_width=True)
 
-    ✓ Skill comparison
-
-    ✓ NLP similarity
-
-    ✓ Personalized recommendations
-
-    ✓ Recruiter snapshot
-
-    ✓ Downloadable PDF report
-    """)
-
-    st.divider()
-    st.caption("CareerLens v1.0")
-
-
-# ==================================================
-# HERO
-# ==================================================
-
-st.markdown(
-    '<div class="hero">'
-    '<div class="hero-badge">🎯 Your career, one step clearer</div>'
-    '<div class="hero-title">Turn your resume into a smarter job application.</div>'
-    '<div class="hero-subtitle">'
-    'See how well your resume fits a role, discover the skills you are '
-    'missing, and get a clear idea of what to improve before you apply.'
-    '</div>'
-    '<div class="hero-note">'
-    'Built to help you apply with more confidence — not just a higher score.'
-    '</div>'
-    '</div>',
-    unsafe_allow_html=True
-)
-
-
-# ==================================================
-# INPUTS
-# ==================================================
-
-st.markdown(
-    '<div class="section-title">Let’s get started</div>',
-    unsafe_allow_html=True
-)
-
-st.markdown(
-    '<div class="section-subtitle">'
-    'Choose the role you want to apply for and let CareerLens compare it '
-    'with your current resume.'
-    '</div>',
-    unsafe_allow_html=True
-)
-
-resume_col, jd_col = st.columns(2)
-
-with resume_col:
-    st.markdown(
-        '<div class="input-card">'
-        '<div class="input-title">📄 Your resume</div>'
-        '<div class="input-description">Upload your latest resume as a PDF.</div>'
-        '</div>',
-        unsafe_allow_html=True
-    )
-    uploaded_resume = st.file_uploader(
-        "Upload your resume PDF",
-        type=["pdf"],
-        label_visibility="collapsed"
-    )
-
-with jd_col:
-    st.markdown(
-        '<div class="input-card">'
-        '<div class="input-title">💼 Target job</div>'
-        '<div class="input-description">Paste the job description for the role you want.</div>'
-        '</div>',
-        unsafe_allow_html=True
-    )
-    job_description = st.text_area(
-        "Paste the job description",
-        height=180,
-        placeholder="Paste the complete job description here...",
-        label_visibility="collapsed"
-    )
-
-st.write("")
-
-analyze_button = st.button(
-    "✨ Analyze my resume",
-    use_container_width=True
-)
-
-
-# ==================================================
-# ANALYSIS
-# ==================================================
-
+fingerprint=hashlib.sha256((uploaded_resume.getvalue() if uploaded_resume else b'')+b'\x00'+job_description.encode()).hexdigest()
 if analyze_button:
+
+    st.session_state.analysis_complete = False
 
     if uploaded_resume is None:
         st.warning("Please upload your resume to continue.")
@@ -726,14 +426,31 @@ if analyze_button:
 
     with st.spinner("Reading your resume and comparing it with the role..."):
 
-        resume_text = extract_text_from_pdf(uploaded_resume)
+        try:
+            uploaded_resume.seek(0)
+            resume_text = extract_text_from_pdf(uploaded_resume)
+        except Exception:
+            st.error("Could not read this PDF. Please upload a valid, readable PDF.")
+            st.stop()
+        if not resume_text.strip():
+            st.warning("No readable text found. Please upload a text-based PDF.")
+            st.stop()
         resume_skills = extract_skills(resume_text)
-        job_skills = extract_skills(job_description)
-
-        matched_skills, missing_skills, match_score = analyze_skills(
-            resume_skills,
-            job_skills
-        )
+        requirements = extract_requirements(job_description)
+        raw_results = evaluate_requirements(resume_skills, requirements)
+        weights = {"required": 3, "preferred": 2, "responsibilities": 1, "general": 1, "optional": 0}
+        unique = {}
+        for r in raw_results:
+            key = (tuple(sorted(r["skills"])), r["type"])
+            if key not in unique or weights[r["priority"]] > weights[unique[key]["priority"]]:
+                unique[key] = r
+        results = list(unique.values())
+        summary = generate_score_summary(results)
+        recommendations = generate_recommendations(results)
+        job_skills = sorted({skill for r in results for skill in r["skills"]})
+        matched_skills = sorted(set(resume_skills) & set(job_skills))
+        missing_skills = sorted({" or ".join(r["skills"]) for r in summary["missing_requirements"]})
+        match_score = summary["weighted_score"]
 
         similarity_percentage = (
             calculate_text_similarity(
@@ -743,7 +460,11 @@ if analyze_button:
         )
 
     st.session_state.analysis_data = {
+        "fingerprint": fingerprint,
         "resume_text": resume_text,
+        "results": results,
+        "summary": summary,
+        "recommendations": recommendations,
         "resume_skills": resume_skills,
         "job_skills": job_skills,
         "matched_skills": matched_skills,
@@ -755,385 +476,88 @@ if analyze_button:
     st.session_state.analysis_complete = True
 
 
-# ==================================================
-# RESULTS
-# ==================================================
 
-if st.session_state.analysis_complete:
+if not st.session_state.analysis_complete:
+    st.info('Add your resume and target role to unlock your analysis dashboard.')
+    st.stop()
+data=st.session_state.analysis_data
+if data.get('fingerprint') != fingerprint:
+    st.info('Your inputs have changed. Analyze again to refresh the dashboard.')
+    st.stop()
+results=data['results']; summary=data['summary']; recommendations=data['recommendations']
+resume_skills=data['resume_skills']; job_skills=data['job_skills']; matched_skills=data['matched_skills']; missing_skills=data['missing_skills']
+match_score=data['match_score']; similarity_percentage=data['similarity_percentage']
+scored=[r for r in results if r['priority']!='optional']; met=sum(r['satisfied'] for r in scored)
+required=summary['category_scores']['required']; required_pct=required['percentage']
+score_display='N/A' if match_score is None else f'{match_score:.0f}%'
+readiness='Not assessed' if match_score is None else 'Strong' if match_score>=80 else 'Good' if match_score>=60 else 'Moderate' if match_score>=40 else 'Limited'
+strength=f'{len(resume_skills)} detected skills'; concern=f'{len(scored)-met} unmet groups' if scored else 'Not assessed'
+readiness_detail=f'{met} of {len(scored)} non-optional requirement groups are satisfied.' if scored else 'No scorable requirements detected.'
+strength_detail='These are recognized skill terms, not verified proficiency.'
+concern_detail=f'{required["total"]-required["matched"]} required groups are not detected.' if required['total'] else 'No explicitly required groups detected.'
+priority_actions=[x for k in ('high_priority','medium_priority','additional_skills') for x in recommendations[k]]
+readiness_action='Review the original job description and confirm eligibility separately.'
+strength_action='Highlight genuine experience with relevant project examples.'
+concern_action=priority_actions[0] if priority_actions else 'Review the role and optional opportunities.'
 
-    data = st.session_state.analysis_data
+st.markdown('### Analysis dashboard')
+a,b=st.columns([1.1,1.5])
+with a:
+    angle=(match_score or 0)*3.6
+    st.markdown(f'<div class="panel"><div class="eyebrow">Weighted match</div><div class="score-wrap"><div class="ring" style="background:conic-gradient(#4f46e5 {angle}deg,#e6eaf3 0deg)"><div class="ring-inner">{score_display}</div></div><div><h3 style="margin:0">{readiness} alignment</h3><div class="muted">{summary["earned_weight"]} / {summary["total_weight"]} weighted points</div></div></div></div>',unsafe_allow_html=True)
+with b:
+    x,y,z=st.columns(3)
+    with x: metric('Required coverage','N/A' if required_pct is None else f'{required_pct:.0f}% ',f'{required["matched"]}/{required["total"]} groups')
+    with y: metric('Requirements met',f'{met}/{len(scored)}','Non-optional groups')
+    with z: metric('Text similarity',f'{similarity_percentage:.0f}%','TF-IDF cosine')
+    st.caption('Optional skills do not reduce the weighted score. Text similarity is reported separately.')
 
-    resume_skills = data["resume_skills"]
-    job_skills = data["job_skills"]
-    matched_skills = data["matched_skills"]
-    missing_skills = data["missing_skills"]
-    match_score = data["match_score"]
-    similarity_percentage = data["similarity_percentage"]
-
-    st.markdown(
-        '<div class="section-title">Your results</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(
-        '<div class="section-subtitle">'
-        'Here is how closely your current resume matches this role.'
-        '</div>',
-        unsafe_allow_html=True
-    )
-
-    if match_score >= 80:
-        match_message = "Strong match. Your resume covers most of the skills identified for this role."
-    elif match_score >= 60:
-        match_message = "Good match. You have a solid foundation, with a few areas to strengthen."
-    elif match_score >= 40:
-        match_message = "Moderate match. Strengthening the missing skills could improve your fit."
-    else:
-        match_message = "Several important skills are missing. Use the recommendations below as a guide."
-
-    score_col, m1, m2, m3 = st.columns([1.5, 1, 1, 1])
-
-    with score_col:
-        st.markdown(
-            '<div class="score-card">'
-            '<div class="score-label">Overall resume match</div>'
-            f'<div class="score-value">{match_score:.0f}%</div>'
-            f'<div class="score-message">{match_message}</div>'
-            '</div>',
-            unsafe_allow_html=True
-        )
-        st.progress(match_score / 100)
-
-    with m1:
-        st.markdown(
-            '<div class="metric-card">'
-            '<div class="metric-label">SKILL MATCH</div>'
-            f'<div class="metric-value">{match_score:.0f}%</div>'
-            '</div>',
-            unsafe_allow_html=True
-        )
-
-    with m2:
-        st.markdown(
-            '<div class="metric-card">'
-            '<div class="metric-label">SKILLS MATCHED</div>'
-            f'<div class="metric-value">{len(matched_skills)} / {len(job_skills)}</div>'
-            '</div>',
-            unsafe_allow_html=True
-        )
-
-    with m3:
-        st.markdown(
-            '<div class="metric-card">'
-            '<div class="metric-label">NLP SIMILARITY</div>'
-            f'<div class="metric-value">{similarity_percentage:.0f}%</div>'
-            '</div>',
-            unsafe_allow_html=True
-        )
-
-    # --------------------------------------------------
-    # SKILLS
-    # --------------------------------------------------
-
-    st.markdown(
-        '<div class="section-title">Your skill profile</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(
-        '<div class="section-subtitle">'
-        'See what already matches the role and what may need attention.'
-        '</div>',
-        unsafe_allow_html=True
-    )
-
-    c1, c2 = st.columns(2)
-
-    with c1:
-        html = (
-            '<div class="skill-card">'
-            '<div class="skill-card-title">✓ Matched skills</div>'
-        )
-        if matched_skills:
-            html += '<div class="skill-pills">'
-            for skill in sorted(matched_skills):
-                html += f'<span class="skill-pill">✓ {skill}</span>'
-            html += '</div>'
-        else:
-            html += '<div style="color:#64748b;">No matching skills identified yet.</div>'
-        html += '</div>'
-        st.markdown(html, unsafe_allow_html=True)
-
-    with c2:
-        html = (
-            '<div class="skill-card">'
-            '<div class="skill-card-title">↗ Skills to strengthen</div>'
-        )
-        if missing_skills:
-            html += '<div class="skill-pills">'
-            for skill in sorted(missing_skills):
-                html += f'<span class="skill-pill">{skill}</span>'
-            html += '</div>'
-        else:
-            html += '<div style="color:#64748b;">No missing skills identified.</div>'
-        html += '</div>'
-        st.markdown(html, unsafe_allow_html=True)
-
-    # --------------------------------------------------
-    # NEXT STEP
-    # --------------------------------------------------
-
-    st.markdown(
-        '<div class="section-title">What to improve next</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(
-        '<div class="section-subtitle">'
-        'Start with a few high-priority improvements instead of trying to fix everything at once.'
-        '</div>',
-        unsafe_allow_html=True
-    )
-
-    if missing_skills:
-        st.info(
-            "🎯 Start with: " +
-            ", ".join(sorted(missing_skills)[:5]) + "."
-        )
-    else:
-        st.success("🎉 Your resume covers all identified job skills.")
-
-    # --------------------------------------------------
-    # SNAPSHOT LOGIC
-    # --------------------------------------------------
-
-    if match_score >= 80:
-        readiness = "High"
-        readiness_description = "Your resume is a strong fit for this role."
-        readiness_detail = "Your resume already covers most of the skills identified for this position."
-        readiness_action = "Make sure your strongest matching skills and relevant projects are clearly visible near the top of your resume."
-    elif match_score >= 60:
-        readiness = "Good"
-        readiness_description = "Your resume is reasonably aligned with this role."
-        readiness_detail = "You already have a useful foundation, but some role-specific requirements are missing."
-        readiness_action = "Prioritize the missing skills that are most relevant to this particular position."
-    elif match_score >= 40:
-        readiness = "Moderate"
-        readiness_description = "Your resume has some relevant skills, but noticeable gaps remain."
-        readiness_detail = "The role requires several skills that are not currently visible in your resume."
-        readiness_action = "Strengthen the most important missing skills and build relevant projects before adding them to your resume."
-    else:
-        readiness = "Low"
-        readiness_description = "Your resume currently has several important skill gaps for this role."
-        readiness_detail = f"Only {len(matched_skills)} of {len(job_skills)} recognized job skills currently match your resume."
-        readiness_action = "Use the missing-skill list as a learning roadmap. Focus on the most relevant skills first."
-
-    if len(resume_skills) >= 15:
-        strength = "Broad skill set"
-        strength_description = f"{len(resume_skills)} recognized skills were detected in your resume."
-        strength_detail = "Your resume demonstrates a broad technical foundation."
-        strength_action = "For a specific job, make the most relevant skills and projects more prominent instead of giving every skill equal importance."
-    elif len(resume_skills) >= 8:
-        strength = "Solid skill base"
-        strength_description = f"{len(resume_skills)} recognized skills were detected in your resume."
-        strength_detail = "Your resume has a reasonable technical foundation."
-        strength_action = "Continue adding practical projects and role-specific skills as you develop them."
-    else:
-        strength = "Focused skill set"
-        strength_description = f"{len(resume_skills)} recognized skills were detected in your resume."
-        strength_detail = "Your resume currently presents a relatively focused set of technical skills."
-        strength_action = "Build practical skills through projects, coursework, and hands-on practice relevant to your target roles."
-
-    if len(missing_skills) == 0:
-        concern = "No major skill gaps"
-        concern_description = "All recognized job skills are covered."
-        concern_detail = "CareerLens did not identify any missing skills from the current job description."
-        concern_action = "Keep your resume targeted to the role and make sure your strongest matching experience is easy to find."
-    elif len(missing_skills) <= 5:
-        concern = "Small skill gap"
-        concern_description = f"{len(missing_skills)} job skills are currently missing."
-        concern_detail = "You are relatively close to the role's identified skill requirements."
-        concern_action = "Focus on the missing skills shown above and strengthen them before applying."
-    elif len(missing_skills) <= 10:
-        concern = "Several skill gaps"
-        concern_description = f"{len(missing_skills)} job skills are currently missing."
-        concern_detail = "The role contains several requirements that are not currently detected in your resume."
-        concern_action = "Choose the most important missing skills and create a focused learning plan around them."
-    else:
-        concern = "Large skill gap"
-        concern_description = f"{len(missing_skills)} job skills are currently missing."
-        concern_detail = "This role currently has a substantial difference between its requirements and the skills detected in your resume."
-        concern_action = "Start with the highest-priority missing skills. Build genuine knowledge and practical experience first."
-
-    # --------------------------------------------------
-    # RECRUITER SNAPSHOT
-    # --------------------------------------------------
-
-    st.markdown(
-        '<div class="section-title">Recruiter snapshot</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(
-        '<div class="section-subtitle">A quick interpretation of your application readiness.</div>',
-        unsafe_allow_html=True
-    )
-
-    s1, s2, s3 = st.columns(3)
-
-    with s1:
-        st.markdown(
-            '<div class="snapshot-card">'
-            '<div class="snapshot-title">Application readiness</div>'
-            f'<div class="snapshot-value">{readiness}</div>'
-            f'<div class="snapshot-description">{readiness_description}</div>'
-            '</div>',
-            unsafe_allow_html=True
-        )
-
-    with s2:
-        st.markdown(
-            '<div class="snapshot-card">'
-            '<div class="snapshot-title">Resume strength</div>'
-            f'<div class="snapshot-value">{strength}</div>'
-            f'<div class="snapshot-description">{strength_description}</div>'
-            '</div>',
-            unsafe_allow_html=True
-        )
-
-    with s3:
-        st.markdown(
-            '<div class="snapshot-card">'
-            '<div class="snapshot-title">Main concern</div>'
-            f'<div class="snapshot-value">{concern}</div>'
-            f'<div class="snapshot-description">{concern_description}</div>'
-            '</div>',
-            unsafe_allow_html=True
-        )
-
-    st.write("")
-
-    t1, t2, t3 = st.tabs([
-        "Application readiness",
-        "Resume strength",
-        "Main concern"
-    ])
-
-    with t1:
-        st.markdown(
-            '<div class="snapshot-detail">'
-            '<div class="snapshot-detail-title">What this means</div>'
-            f'<div class="snapshot-detail-text">{readiness_detail}</div>'
-            '<div class="snapshot-detail-action">'
-            '<strong>What you can do →</strong><br>'
-            f'{readiness_action}'
-            '</div></div>',
-            unsafe_allow_html=True
-        )
-
-    with t2:
-        st.markdown(
-            '<div class="snapshot-detail">'
-            '<div class="snapshot-detail-title">What this means</div>'
-            f'<div class="snapshot-detail-text">{strength_detail}</div>'
-            '<div class="snapshot-detail-action">'
-            '<strong>What you can do →</strong><br>'
-            f'{strength_action}'
-            '</div></div>',
-            unsafe_allow_html=True
-        )
-
-    with t3:
-        st.markdown(
-            '<div class="snapshot-detail">'
-            '<div class="snapshot-detail-title">What this means</div>'
-            f'<div class="snapshot-detail-text">{concern_detail}</div>'
-            '<div class="snapshot-detail-action">'
-            '<strong>What you can do →</strong><br>'
-            f'{concern_action}'
-            '</div></div>',
-            unsafe_allow_html=True
-        )
-
-    # --------------------------------------------------
-    # COVERAGE CHART
-    # --------------------------------------------------
-
-    st.write("")
-    st.write("")
-
-    with st.expander("View skill coverage chart"):
-        if job_skills:
-            coverage_data = pd.DataFrame({
-                "Skill Type": ["Matched", "Missing"],
-                "Count": [len(matched_skills), len(missing_skills)]
-            })
-
-            fig = px.bar(
-                coverage_data,
-                x="Skill Type",
-                y="Count",
-                text="Count"
-            )
-
-            fig.update_traces(textposition="outside")
-
-            fig.update_layout(
-                height=300,
-                margin=dict(l=20, r=20, t=25, b=20),
-                xaxis_title="",
-                yaxis_title="Number of skills",
-                plot_bgcolor="white",
-                paper_bgcolor="white"
-            )
-
-            st.plotly_chart(fig, use_container_width=True)
-        else:
-            st.info("No job skills were identified.")
-
-    # --------------------------------------------------
-    # PDF DOWNLOAD
-    # --------------------------------------------------
-
-    st.markdown(
-        '<div class="section-title">Your report</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(
-        '<div class="section-subtitle">'
-        'Save a polished PDF copy of your CareerLens analysis.'
-        '</div>',
-        unsafe_allow_html=True
-    )
-
-    pdf_report = build_pdf_report(
-        match_score,
-        similarity_percentage,
-        matched_skills,
-        missing_skills,
-        resume_skills,
-        job_skills,
-        readiness,
-        strength,
-        concern,
-        readiness_detail,
-        readiness_action,
-        strength_detail,
-        strength_action,
-        concern_detail,
-        concern_action
-    )
-
-    st.download_button(
-        "⬇ Download polished PDF report",
-        data=pdf_report,
-        file_name="CareerLens_Analysis_Report.pdf",
-        mime="application/pdf",
-        use_container_width=True
-    )
-
-
-# ==================================================
-# FOOTER
-# ==================================================
-
-st.markdown(
-    '<div class="footer">CareerLens • Resume Intelligence made simple.</div>',
-    unsafe_allow_html=True
-)
+tabs=st.tabs(['Overview','Requirements','Action plan','Report'])
+with tabs[0]:
+    l,r=st.columns(2)
+    with l: chips('Matched skills',matched_skills,'good','No matching terms detected.')
+    with r: chips('Unmet requirement groups',missing_skills,'gap','No unmet non-optional groups detected.')
+    st.markdown('#### Coverage by priority')
+    for key,label in [('required','Required'),('preferred','Preferred'),('responsibilities','Responsibilities'),('general','General'),('optional','Optional · not scored')]:
+        cat=summary['category_scores'][key]
+        if cat['total']:
+            st.progress(cat['matched']/cat['total'],text=f'{label} — {cat["matched"]}/{cat["total"]}')
+    st.markdown('#### Recruiter snapshot')
+    x,y,z=st.columns(3)
+    with x: metric('Estimated alignment',readiness,'Rule-based assessment')
+    with y: metric('Resume skill terms',str(len(resume_skills)),'Detected, not verified')
+    with z: metric('Required gaps',str(required['total']-required['matched']) if required['total'] else 'N/A','Review these first')
+    st.caption(concern_detail)
+with tabs[1]:
+    st.markdown('#### Requirement breakdown')
+    p,q=st.columns(2)
+    with p: priority_filter=st.selectbox('Priority',['All','Required','Preferred','Responsibilities','General','Optional'])
+    with q: status_filter=st.selectbox('Status',['All','Matched','Not detected'])
+    rows=[]
+    for item in results:
+        if priority_filter!='All' and item['priority']!=priority_filter.lower(): continue
+        if status_filter=='Matched' and not item['satisfied']: continue
+        if status_filter=='Not detected' and item['satisfied']: continue
+        rows.append({'Requirement':(' or ' if item['type']=='alternative' else ', ').join(item['skills']),'Priority':item['priority'].title(),'Status':'Matched' if item['satisfied'] else 'Optional gap' if item['priority']=='optional' else 'Not detected','Evidence':', '.join(item['matched_skills']) or '—'})
+    st.dataframe(pd.DataFrame(rows,columns=['Requirement','Priority','Status','Evidence']),hide_index=True,use_container_width=True)
+    st.caption('Alternative groups need only one matching skill. Review the original JD for complex requirements.')
+with tabs[2]:
+    st.markdown('#### Your improvement plan')
+    if not priority_actions: st.success('No unmet non-optional groups detected. Review the original role before applying.')
+    for key,label in [('high_priority','01 · Required skills'),('medium_priority','02 · Preferred skills'),('additional_skills','03 · Role responsibilities'),('optional_skills','04 · Optional opportunities'),('strengths','05 · Strengths to highlight')]:
+        items=recommendations[key]
+        if items:
+            with st.expander(label+f' ({len(items)})',expanded=key in ('high_priority','medium_priority','additional_skills')):
+                for item in items: st.markdown(f'<div class="action">{html_escape(item)}</div>',unsafe_allow_html=True)
+    st.caption('Only add skills to your resume if you can demonstrate them.')
+with tabs[3]:
+    st.markdown('#### Export your analysis')
+    st.write('Save your scores, requirement breakdown and personalized recommendations as a PDF.')
+    try:
+        pdf_report=build_pdf_report(match_score,similarity_percentage,matched_skills,missing_skills,resume_skills,job_skills,readiness,strength,concern,readiness_detail,readiness_action,strength_detail,strength_action,concern_detail,concern_action,results,recommendations)
+        st.download_button('Download PDF report',data=pdf_report,file_name='CareerLens_Analysis_Report.pdf',mime='application/pdf',type='primary')
+    except Exception as exc:
+        st.error('The report could not be generated. Your analysis is still available.')
+        st.caption(str(exc))
+st.divider()
+st.caption('CareerLens · Resume intelligence made simple · Estimates are not hiring decisions.')

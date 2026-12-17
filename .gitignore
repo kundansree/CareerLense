@@ -1,5 +1,38 @@
+# Python
 venv/
+.venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# Streamlit
 .streamlit/
+
+# Environment variables and secrets
 .env
+.env.*
+!.env.example
+secrets.toml
+*.pem
+*.key
+
+# React and Node.js
+node_modules/
+dist/
+.vite/
+.vercel/
+.netlify/
+*.log
+
+# Temporary testing files
+test_jd.txt
+uploads/
+resumes/
+reports/
+*.pdf
+
+# Editor and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

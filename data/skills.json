@@ -1,3 +1,4 @@
+
 {
     "Programming": [
         "Python",
@@ -12,23 +13,37 @@
         "PHP",
         "Ruby",
         "Kotlin",
-        "Swift"
+        "Swift",
+        "Scala",
+        "R",
+        "MATLAB",
+        "Bash",
+        "PowerShell"
     ],
 
     "Web Development": [
         "HTML",
-        "HTML5",
         "CSS",
-        "CSS3",
         "Bootstrap",
+        "Tailwind CSS",
         "React",
         "Angular",
         "Vue.js",
         "Node.js",
         "Express.js",
+        "Next.js",
         "Django",
         "Flask",
-        "Responsive Web Design"
+        "FastAPI",
+        "Streamlit",
+        "jQuery",
+        "Responsive Web Design",
+        "REST API",
+        "GraphQL",
+        "Web Development",
+        "Frontend Development",
+        "Backend Development",
+        "Full Stack Development"
     ],
 
     "Database": [
@@ -40,7 +55,10 @@
         "SQLite",
         "Redis",
         "DBMS",
-        "Database Management"
+        "Relational Database Concepts",
+        "Database Design",
+        "Database Normalization",
+        "NoSQL"
     ],
 
     "Data & Machine Learning": [
@@ -48,16 +66,30 @@
         "NumPy",
         "Matplotlib",
         "Seaborn",
+        "Plotly",
         "Scikit-learn",
         "Machine Learning",
         "Deep Learning",
         "Artificial Intelligence",
         "Natural Language Processing",
-        "NLP",
         "TensorFlow",
         "PyTorch",
         "Data Analysis",
-        "Data Science"
+        "Data Science",
+        "TF-IDF",
+        "Cosine Similarity",
+        "Computer Vision",
+        "Generative AI",
+        "Large Language Models",
+        "Hadoop",
+        "HDFS",
+        "MapReduce",
+        "Apache Spark",
+        "Apache Hive",
+        "Apache Kafka",
+        "Data Engineering",
+        "ETL",
+        "Big Data"
     ],
 
     "Tools & DevOps": [
@@ -70,23 +102,69 @@
         "Jupyter",
         "LaTeX",
         "Linux",
+        "Unix",
+        "WSL",
         "AWS",
         "Azure",
         "Google Cloud",
-        "CI/CD"
+        "Cloud Computing",
+        "Cloud Services",
+        "CI/CD",
+        "Jenkins",
+        "Terraform",
+        "Ansible",
+        "Postman",
+        "Production Monitoring",
+        "Prometheus",
+        "Grafana"
     ],
 
     "Core Computer Science": [
         "Data Structures",
         "Algorithms",
-        "Data Structures & Algorithms",
         "Object-Oriented Programming",
-        "OOP",
-        "DBMS",
         "Computer Networks",
         "Operating Systems",
         "Software Engineering",
-        "Problem Solving"
+        "Problem Solving",
+        "Complexity Analysis",
+        "Distributed Systems",
+        "System Design",
+        "Design Patterns",
+        "Multithreading",
+        "Concurrency",
+        "Memory Management",
+        "Microservices",
+        "Software Development Life Cycle"
+    ],
+
+    "Software Testing": [
+        "Software Testing",
+        "Automated Testing",
+        "Unit Testing",
+        "Integration Testing",
+        "Regression Testing",
+        "Performance Testing",
+        "Selenium",
+        "Pytest",
+        "JUnit",
+        "Jest",
+        "Cypress",
+        "Playwright",
+        "Test Driven Development",
+        "Debugging",
+        "Code Review"
+    ],
+
+    "Software Development Practices": [
+        "Agile",
+        "Scrum",
+        "Kanban",
+        "Version Control",
+        "Software Deployment",
+        "Continuous Integration",
+        "Continuous Delivery",
+        "Technical Documentation"
     ],
 
     "Cybersecurity": [
@@ -100,10 +178,26 @@
         "Incident Response",
         "TCP/IP",
         "Identity and Access Management",
-        "IAM",
         "Splunk",
         "Microsoft Sentinel",
         "Kali Linux",
-        "Cloud Security"
+        "Cloud Security",
+        "Cryptography",
+        "Authentication",
+        "Authorization",
+        "OWASP"
+    ],
+
+    "Professional Skills": [
+        "Communication",
+        "Teamwork",
+        "Collaboration",
+        "Leadership",
+        "Analytical Thinking",
+        "Adaptability",
+        "Critical Thinking",
+        "Time Management",
+        "Self Motivation",
+        "Quick Learning"
     ]
 }
