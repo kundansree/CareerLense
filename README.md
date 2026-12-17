@@ -18,7 +18,7 @@ Unlike conventional resume scoring tools, CareerLens focuses on actionable impro
 ## Live Demo
 
 - **CareerLens V1:** https://careerlense.streamlit.app/
-- **CareerLens V2:** 
+- **CareerLens V2:** https://careerlense-v2.vercel.app.
 ## 🚀 Live Demo — CareerLens V2
 
 **CareerLens V2 is live and ready to explore!**
