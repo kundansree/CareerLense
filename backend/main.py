@@ -46,6 +46,11 @@ app = FastAPI(
 )
 
 
+from backend.security import configure_security
+
+configure_security(app)
+
+
 # CORS CONFIGURATION
 
 allowed_origins = [
